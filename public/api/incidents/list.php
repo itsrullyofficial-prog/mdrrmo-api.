@@ -1,27 +1,71 @@
 <?php
-/**
- * GET /api/incidents/list.php?limit=20&offset=0
- * Returns {"success":true,"count":N,"incidents":[...]} (photos are not included).
- * If ADMIN_API_KEY is set, send it in the X-API-Key header.
- */
-require_once __DIR__ . '/../../../src/database.php';
 
-send_cors_headers();
-handle_preflight();
+header('Content-Type: application/json');
 
-if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
-    json_response(405, ['success' => false, 'message' => 'Use GET to list reports.']);
-}
-require_read_key();
-
-$limit  = max(1, min(100, (int)($_GET['limit'] ?? 20)));
-$offset = max(0, (int)($_GET['offset'] ?? 0));
+require_once _DIR_ . '/../../../src/database.php';
 
 try {
-    $rows = list_incidents($limit, $offset);
-} catch (Throwable $e) {
-    error_log('list.php: ' . $e->getMessage());
-    json_response(500, ['success' => false, 'message' => 'The server could not load reports.']);
-}
 
-json_response(200, ['success' => true, 'count' => count($rows), 'incidents' => $rows]);
+   if (!isset($_GET['id'])) {
+
+       http_response_code(400);
+
+       echo json_encode([
+           'success' => false,
+           'message' => 'Incident ID is required.'
+       ]);
+
+       exit;
+   }
+
+   $id = (int) $_GET['id'];
+
+   $pdo = getDatabaseConnection();
+
+   $sql = "
+       SELECT
+           id,
+           incident_type,
+           description,
+           latitude,
+           longitude,
+           status,
+           created_at
+       FROM incidents
+       WHERE id = :id
+   ";
+
+   $stmt = $pdo->prepare($sql);
+
+   $stmt->execute([
+       ':id' => $id
+   ]);
+
+   $incident = $stmt->fetch();
+
+   if (!$incident) {
+
+       http_response_code(404);
+
+       echo json_encode([
+           'success' => false,
+           'message' => 'Incident not found.'
+       ]);
+
+       exit;
+   }
+
+   echo json_encode([
+       'success' => true,
+       'data' => $incident
+   ]);
+
+} catch (Throwable $e) {
+
+   http_response_code(500);
+
+   echo json_encode([
+       'success' => false,
+       'message' => $e->getMessage()
+   ]);
+}

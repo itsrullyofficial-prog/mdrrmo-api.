@@ -13,7 +13,6 @@ declare(strict_types=1);
 * ?type=Flood
 * ?limit=100
 */
-
 header('Content-Type: application/json; charset=utf-8');
 header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Methods: GET, OPTIONS');
@@ -49,7 +48,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
 }
 
 // Load the PostgreSQL connection helper.
-require_once _DIR_ . '/db_connection.php';
+require_once __DIR__ . '/db_connection.php';
 
 try {
    $pdo = getDatabaseConnection();

@@ -1,140 +1,82 @@
 <?php
 declare(strict_types=1);
 
-/**
-* MDRRMO Response Emergency System
-* PostgreSQL connection helper.
-*
-* Requires DATABASE_URL in Render environment variables.
-*/
-header('Content-Type: application/json; charset=utf-8');
-header('Access-Control-Allow-Origin: *');
-header('Access-Control-Allow-Methods: GET, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Authorization');
-header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+require_once __DIR__ . '/database.php';
 
-function jsonResponse(int $statusCode, array $payload): void
-{
-   http_response_code($statusCode);
-
-   echo json_encode(
-       $payload,
-       JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE
-   );
-
-   exit;
+if (!function_exists('db_connect')) {
+    function db_connect(): PDO
+    {
+        return getDatabaseConnection();
+    }
 }
 
-// Handle browser CORS preflight requests.
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-   http_response_code(204);
-   exit;
+if (!function_exists('ensureEmergencyIncidentsTable')) {
+    function ensureEmergencyIncidentsTable(PDO $pdo): void
+    {
+        $exists = (bool) $pdo
+            ->query("SELECT to_regclass('public.emergency_incidents') IS NOT NULL")
+            ->fetchColumn();
+
+        if (!$exists) {
+            try {
+                $pdo->exec('CREATE EXTENSION IF NOT EXISTS postgis');
+            } catch (Throwable $_) {
+                // Fall back cleanly if PostGIS extension is unavailable.
+            }
+
+            $hasPostgis = (bool) $pdo
+                ->query("SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'postgis')")
+                ->fetchColumn();
+
+            $geomDef = $hasPostgis ? ",\n                geom geometry(Point, 4326) NULL" : '';
+
+            $pdo->exec("
+                CREATE TABLE IF NOT EXISTS public.emergency_incidents (
+                    incident_id SERIAL PRIMARY KEY,
+                    emergency_type VARCHAR(64) NOT NULL,
+                    latitude DOUBLE PRECISION NOT NULL,
+                    longitude DOUBLE PRECISION NOT NULL,
+                    gps_accuracy DOUBLE PRECISION NULL{$geomDef},
+                    description TEXT NOT NULL,
+                    persons_affected INTEGER NOT NULL DEFAULT 1,
+                    status VARCHAR(32) NOT NULL DEFAULT 'reported',
+                    reported_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+            ");
+        }
+
+        if (function_exists('ensureIncidentPhotosTable')) {
+            ensureIncidentPhotosTable($pdo);
+        }
+    }
 }
 
-// This endpoint only accepts GET requests.
-if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
-   header('Allow: GET, OPTIONS');
+if (!function_exists('emergencyIncidentsHasGeomColumn')) {
+    function emergencyIncidentsHasGeomColumn(PDO $pdo): bool
+    {
+        $stmt = $pdo->query("
+            SELECT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = 'emergency_incidents'
+                  AND column_name = 'geom'
+            )
+        ");
 
-   jsonResponse(405, [
-       'success' => false,
-       'message' => 'Method not allowed. Use GET to retrieve incidents.'
-   ]);
+        return $stmt !== false && (bool) $stmt->fetchColumn();
+    }
 }
 
-// Load the PostgreSQL connection helper.
-require_once __DIR__ . '/db_connection.php';
-
-try {
-   $pdo = getDatabaseConnection();
-
-   $sql = '
-       SELECT
-           incident_id,
-           emergency_type,
-           description,
-           persons_affected,
-           latitude,
-           longitude,
-           gps_accuracy,
-           status,
-           reported_at
-       FROM public.emergency_incidents
-       WHERE 1 = 1
-   ';
-
-   $params = [];
-
-   // Optional status filter.
-   if (isset($_GET['status']) && trim((string) $_GET['status']) !== '') {
-       $sql .= ' AND LOWER(status) = LOWER(:status)';
-       $params['status'] = trim((string) $_GET['status']);
-   }
-
-   // Optional emergency type filter.
-   if (isset($_GET['type']) && trim((string) $_GET['type']) !== '') {
-       $sql .= ' AND LOWER(emergency_type) = LOWER(:type)';
-       $params['type'] = trim((string) $_GET['type']);
-   }
-
-   $sql .= ' ORDER BY reported_at DESC NULLS LAST, incident_id DESC';
-
-   // Default to 100; maximum 500.
-   $requestedLimit = filter_input(
-       INPUT_GET,
-       'limit',
-       FILTER_VALIDATE_INT
-   );
-
-   if ($requestedLimit === false || $requestedLimit === null) {
-       $requestedLimit = 100;
-   }
-
-   $limit = max(1, min(500, $requestedLimit));
-   $sql .= ' LIMIT ' . $limit;
-
-   $stmt = $pdo->prepare($sql);
-   $stmt->execute($params);
-
-   $incidents = $stmt->fetchAll(PDO::FETCH_ASSOC);
-
-   // Return numeric fields as JSON numbers.
-   foreach ($incidents as &$incident) {
-       $incident['incident_id'] = (int) $incident['incident_id'];
-
-       foreach ([
-           'persons_affected',
-           'latitude',
-           'longitude',
-           'gps_accuracy'
-       ] as $field) {
-           if (
-               array_key_exists($field, $incident) &&
-               $incident[$field] !== null &&
-               $incident[$field] !== '' &&
-               is_numeric($incident[$field])
-           ) {
-               $incident[$field] = (float) $incident[$field];
-           }
-       }
-   }
-
-   unset($incident);
-
-   jsonResponse(200, [
-       'success' => true,
-       'message' => 'Emergency reports retrieved successfully.',
-       'count' => count($incidents),
-       'data' => $incidents
-   ]);
-
-} catch (Throwable $e) {
-   // Keep database and technical details in Render logs.
-   error_log(
-       'MDRRMO incident list API error: ' . $e->getMessage()
-   );
-
-   jsonResponse(500, [
-       'success' => false,
-       'message' => 'Unable to retrieve incident reports. Check the Render server logs.'
-   ]);
+if (!function_exists('applyApiHeaders')) {
+    function applyApiHeaders(string $allowedMethods = 'GET, POST, OPTIONS'): void
+    {
+        $allowedOrigin = getenv('ALLOWED_ORIGIN') ?: '*';
+        header('Content-Type: application/json; charset=utf-8');
+        header('Access-Control-Allow-Origin: ' . $allowedOrigin);
+        header('Access-Control-Allow-Methods: ' . $allowedMethods);
+        header('Access-Control-Allow-Headers: Content-Type, Authorization');
+        header('Access-Control-Max-Age: 86400');
+    }
 }

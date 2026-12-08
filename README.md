@@ -1,4 +1,4 @@
-# Tomas Oppus (San Isidro), Southern Leyte MDRRMO API & GIS Assets
+# Tomas Oppus (San Isidro), Southern Leyte MDRRMO API & GIS Assets.
 
 PHP 8.3 + PostgreSQL API and 9 QGIS-exported GeoJSON layers for Tomas Oppus (Brgy. San Isidro hub), Southern Leyte.
 
